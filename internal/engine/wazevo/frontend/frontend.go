@@ -3,7 +3,6 @@ package frontend
 
 import (
 	"bytes"
-	"math"
 
 	"github.com/tetratelabs/wazero/internal/engine/wazevo/ssa"
 	"github.com/tetratelabs/wazero/internal/engine/wazevo/wazevoapi"
@@ -473,95 +472,6 @@ func (c *Compiler) allocateVarLengthValues(_cap int, vs ...ssa.Value) ssa.Values
 	return args
 }
 
-func (c *Compiler) finalizeKnownSafeBoundsAtTheEndOfBlock(bID ssa.BasicBlockID) {
-	_bID := int(bID)
-	if l := len(c.knownSafeBoundsAtTheEndOfBlocks); _bID >= l {
-		c.knownSafeBoundsAtTheEndOfBlocks = append(c.knownSafeBoundsAtTheEndOfBlocks,
-			make([]knownSafeBoundsAtTheEndOfBlock, _bID+1-len(c.knownSafeBoundsAtTheEndOfBlocks))...)
-		for i := l; i < len(c.knownSafeBoundsAtTheEndOfBlocks); i++ {
-			c.knownSafeBoundsAtTheEndOfBlocks[i] = knownSafeBoundsAtTheEndOfBlockNil
-		}
-	}
-	p := &c.varLengthKnownSafeBoundWithIDPool
-	size := len(c.knownSafeBoundsSet)
-	allocated := c.varLengthKnownSafeBoundWithIDPool.Allocate(size)
-	// Sort the known safe bounds by the value ID so that we can use the intersection algorithm in initializeCurrentBlockKnownBounds.
-	sortSSAValueIDs(c.knownSafeBoundsSet)
-	for _, vID := range c.knownSafeBoundsSet {
-		kb := c.knownSafeBounds[vID]
-		allocated = allocated.Append(p, knownSafeBoundWithID{
-			knownSafeBound: kb,
-			id:             vID,
-		})
-	}
-	c.knownSafeBoundsAtTheEndOfBlocks[bID] = allocated
+func (c *Compiler) finalizeKnownSafeBoundsAtTheEndOfBlock() {
 	c.clearSafeBounds()
-}
-
-func (c *Compiler) initializeCurrentBlockKnownBounds() {
-	currentBlk := c.ssaBuilder.CurrentBlock()
-	switch preds := currentBlk.Preds(); preds {
-	case 0:
-	case 1:
-		pred := currentBlk.Pred(0).ID()
-		for _, kb := range c.getKnownSafeBoundsAtTheEndOfBlocks(pred).View() {
-			// Unless the block is sealed, we cannot assume the absolute address is valid:
-			// later we might add another predecessor that has no visibility of that value.
-			addr := ssa.ValueInvalid
-			if currentBlk.Sealed() {
-				addr = kb.absoluteAddr
-			}
-			c.recordKnownSafeBound(kb.id, kb.bound, addr)
-		}
-	default:
-		c.pointers = c.pointers[:0]
-		c.bounds = c.bounds[:0]
-		for i := 0; i < preds; i++ {
-			c.bounds = append(c.bounds, c.getKnownSafeBoundsAtTheEndOfBlocks(currentBlk.Pred(i).ID()).View())
-			c.pointers = append(c.pointers, 0)
-		}
-
-		// If there are multiple predecessors, we need to find the intersection of the known safe bounds.
-
-	outer:
-		for {
-			smallestID := ssa.ValueID(math.MaxUint32)
-			for i, ptr := range c.pointers {
-				if ptr >= len(c.bounds[i]) {
-					break outer
-				}
-				cb := &c.bounds[i][ptr]
-				if id := cb.id; id < smallestID {
-					smallestID = cb.id
-				}
-			}
-
-			// Check if current elements are the same across all lists.
-			same := true
-			minBound := uint64(math.MaxUint64)
-			for i := 0; i < preds; i++ {
-				cb := &c.bounds[i][c.pointers[i]]
-				if cb.id != smallestID {
-					same = false
-				} else {
-					if cb.bound < minBound {
-						minBound = cb.bound
-					}
-					c.pointers[i]++
-				}
-			}
-
-			if same { // All elements are the same.
-				// Absolute address cannot be used in the intersection since the value might be only defined in one of the predecessors.
-				c.recordKnownSafeBound(smallestID, minBound, ssa.ValueInvalid)
-			}
-		}
-	}
-}
-
-func (c *Compiler) getKnownSafeBoundsAtTheEndOfBlocks(id ssa.BasicBlockID) knownSafeBoundsAtTheEndOfBlock {
-	if int(id) >= len(c.knownSafeBoundsAtTheEndOfBlocks) {
-		return knownSafeBoundsAtTheEndOfBlockNil
-	}
-	return c.knownSafeBoundsAtTheEndOfBlocks[id]
 }
