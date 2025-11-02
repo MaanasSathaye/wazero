@@ -1,7 +1,6 @@
 package frontend
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/tetratelabs/wazero/api"
@@ -2868,25 +2867,42 @@ blk0: (exec_ctx:i64, module_ctx:i64, v2:i32)
 	Jump blk1
 
 blk1: () <-- (blk0)
-	v11:i32 = Load v9, 0x10
+	v11:i64 = Iconst_64 0x14
+	v12:i64 = UExtend v2, 32->64
+	v13:i64 = Iadd v12, v11
+	v14:i32 = Icmp lt_u, v5, v13
+	ExitIfTrue v14, exec_ctx, memory_out_of_bounds
+	v15:i64 = Iadd v8, v12
+	v16:i32 = Load v15, 0x10
 	Jump blk3
 
 blk2: () <-- (blk0)
-	v12:i32 = Load v9, 0x10
-	v13:i64 = Iconst_64 0x34
-	v14:i64 = UExtend v2, 32->64
-	v15:i64 = Iadd v14, v13
-	v16:i32 = Icmp lt_u, v5, v15
-	ExitIfTrue v16, exec_ctx, memory_out_of_bounds
-	v17:i32 = Load v9, 0x30
-	v18:i32 = Load v9, 0x25
+	v17:i64 = Iconst_64 0x14
+	v18:i64 = UExtend v2, 32->64
+	v19:i64 = Iadd v18, v17
+	v20:i32 = Icmp lt_u, v5, v19
+	ExitIfTrue v20, exec_ctx, memory_out_of_bounds
+	v21:i64 = Iadd v8, v18
+	v22:i32 = Load v21, 0x10
+	v23:i64 = Iconst_64 0x34
+	v24:i64 = UExtend v2, 32->64
+	v25:i64 = Iadd v24, v23
+	v26:i32 = Icmp lt_u, v5, v25
+	ExitIfTrue v26, exec_ctx, memory_out_of_bounds
+	v27:i32 = Load v21, 0x30
+	v28:i32 = Load v21, 0x25
 	Jump blk3
 
 blk3: () <-- (blk1,blk2)
-	v20:i64 = Load module_ctx, 0x8
-	v21:i64 = UExtend v2, 32->64
-	v22:i64 = Iadd v20, v21
-	v23:i32 = Load v22, 0x15
+	v30:i64 = Iconst_64 0x19
+	v31:i64 = UExtend v2, 32->64
+	v32:i64 = Uload32 module_ctx, 0x10
+	v33:i64 = Iadd v31, v30
+	v34:i32 = Icmp lt_u, v32, v33
+	ExitIfTrue v34, exec_ctx, memory_out_of_bounds
+	v35:i64 = Load module_ctx, 0x8
+	v36:i64 = Iadd v35, v31
+	v37:i32 = Load v36, 0x15
 	Jump blk_ret
 `,
 		},
@@ -3214,7 +3230,6 @@ func TestKnownSafeBound_valid(t *testing.T) {
 func TestCompiler_finalizeKnownSafeBoundsAtTheEndOoBlock(t *testing.T) {
 	c := NewFrontendCompiler(&wasm.Module{}, ssa.NewBuilder(), nil, false, false, false)
 	blk := c.ssaBuilder.AllocateBasicBlock()
-	require.True(t, len(c.getKnownSafeBoundsAtTheEndOfBlocks(blk.ID()).View()) == 0)
 	c.ssaBuilder.SetCurrentBlock(blk)
 	c.knownSafeBoundsSet = []ssa.ValueID{0, 2, 5}
 	c.knownSafeBounds = []knownSafeBound{
@@ -3225,137 +3240,29 @@ func TestCompiler_finalizeKnownSafeBoundsAtTheEndOoBlock(t *testing.T) {
 		{},
 		{bound: 3, absoluteAddr: ssa.Value(3)},
 	}
-	c.finalizeKnownSafeBoundsAtTheEndOfBlock(blk.ID())
+	c.finalizeKnownSafeBoundsAtTheEndOfBlock()
 	require.True(t, len(c.knownSafeBoundsSet) == 0)
-	finalized := c.getKnownSafeBoundsAtTheEndOfBlocks(blk.ID())
-	require.Equal(t, 3, len(finalized.View()))
+	require.Equal(t, ssa.ValueInvalid, c.knownSafeBounds[0].absoluteAddr)
+	require.Equal(t, uint64(0), c.knownSafeBounds[0].bound)
 }
 
 func TestCompiler_initializeCurrentBlockKnownBounds(t *testing.T) {
-	t.Run("single (sealed)", func(t *testing.T) {
-		c := NewFrontendCompiler(&wasm.Module{}, ssa.NewBuilder(), nil, false, false, false)
-		builder := c.ssaBuilder
-		child := builder.AllocateBasicBlock()
-		{
-			parent := builder.AllocateBasicBlock()
-			builder.SetCurrentBlock(parent)
-			c.recordKnownSafeBound(1, 99, 9999)
-			c.recordKnownSafeBound(2, 150, 9999)
-			c.recordKnownSafeBound(5, 666, 54321)
-			builder.AllocateInstruction().AsJump(ssa.ValuesNil, child).Insert(builder)
-			c.finalizeKnownSafeBoundsAtTheEndOfBlock(parent.ID())
-		}
+	c := NewFrontendCompiler(&wasm.Module{}, ssa.NewBuilder(), nil, false, false, false)
+	builder := c.ssaBuilder
+	child := builder.AllocateBasicBlock()
+	{
+		parent := builder.AllocateBasicBlock()
+		builder.SetCurrentBlock(parent)
+		c.recordKnownSafeBound(1, 99, 9999)
+		c.recordKnownSafeBound(2, 150, 9999)
+		c.recordKnownSafeBound(5, 666, 54321)
+		builder.AllocateInstruction().AsJump(ssa.ValuesNil, child).Insert(builder)
+		c.finalizeKnownSafeBoundsAtTheEndOfBlock()
+	}
 
-		// Seal the child: the absolute addresses will be propagated.
-		builder.Seal(child)
-		builder.SetCurrentBlock(child)
-		c.initializeCurrentBlockKnownBounds()
-		kb := c.getKnownSafeBound(1)
-		require.True(t, kb.valid())
-		require.Equal(t, uint64(99), kb.bound)
-		require.Equal(t, ssa.Value(9999), kb.absoluteAddr)
-		kb = c.getKnownSafeBound(2)
-		require.True(t, kb.valid())
-		require.Equal(t, uint64(150), kb.bound)
-		require.Equal(t, ssa.Value(9999), kb.absoluteAddr)
-		kb = c.getKnownSafeBound(5)
-		require.True(t, kb.valid())
-		require.Equal(t, uint64(666), kb.bound)
-		require.Equal(t, ssa.Value(54321), kb.absoluteAddr)
-	})
-	t.Run("single (unsealed)", func(t *testing.T) {
-		c := NewFrontendCompiler(&wasm.Module{}, ssa.NewBuilder(), nil, false, false, false)
-		builder := c.ssaBuilder
-		child := builder.AllocateBasicBlock()
-		{
-			parent := builder.AllocateBasicBlock()
-			builder.SetCurrentBlock(parent)
-			c.recordKnownSafeBound(1, 99, 9999)
-			c.recordKnownSafeBound(2, 150, 9999)
-			c.recordKnownSafeBound(5, 666, 54321)
-			builder.AllocateInstruction().AsJump(ssa.ValuesNil, child).Insert(builder)
-			c.finalizeKnownSafeBoundsAtTheEndOfBlock(parent.ID())
-		}
-
-		// Do not seal the child: the absolute addresses will be recomputed.
-		builder.SetCurrentBlock(child)
-		c.initializeCurrentBlockKnownBounds()
-		kb := c.getKnownSafeBound(1)
-		require.True(t, kb.valid())
-		require.Equal(t, uint64(99), kb.bound)
-		require.NotEqual(t, ssa.Value(9999), kb.absoluteAddr)
-		kb = c.getKnownSafeBound(2)
-		require.True(t, kb.valid())
-		require.Equal(t, uint64(150), kb.bound)
-		require.NotEqual(t, ssa.Value(9999), kb.absoluteAddr)
-		kb = c.getKnownSafeBound(5)
-		require.True(t, kb.valid())
-		require.Equal(t, uint64(666), kb.bound)
-		require.NotEqual(t, ssa.Value(54321), kb.absoluteAddr)
-	})
-	t.Run("multiple predecessors", func(t *testing.T) {
-		c := NewFrontendCompiler(&wasm.Module{}, ssa.NewBuilder(), nil, false, false, false)
-		builder := c.ssaBuilder
-		child := builder.AllocateBasicBlock()
-		{
-			p1 := builder.AllocateBasicBlock()
-			builder.SetCurrentBlock(p1)
-			c.recordKnownSafeBound(1, 99, 9999)
-			c.recordKnownSafeBound(2, 150, 9999)
-			c.recordKnownSafeBound(5, 666, 54321)
-			c.recordKnownSafeBound(592131, 666, 54321)
-			builder.AllocateInstruction().AsJump(ssa.ValuesNil, child).Insert(builder)
-			c.finalizeKnownSafeBoundsAtTheEndOfBlock(p1.ID())
-		}
-		{
-			p2 := builder.AllocateBasicBlock()
-			builder.SetCurrentBlock(p2)
-			c.recordKnownSafeBound(1, 100, 999419)
-			c.recordKnownSafeBound(2, 4, 9991239)
-			c.recordKnownSafeBound(5, 555, 54341221)
-			c.recordKnownSafeBound(6, 666, 54321)
-			c.recordKnownSafeBound(7, 666, 54321)
-			builder.AllocateInstruction().AsJump(ssa.ValuesNil, child).Insert(builder)
-			c.finalizeKnownSafeBoundsAtTheEndOfBlock(p2.ID())
-		}
-		{
-			p3 := builder.AllocateBasicBlock()
-			builder.SetCurrentBlock(p3)
-			c.recordKnownSafeBound(1, 1, 999419)
-			c.recordKnownSafeBound(2, 11111, 9991239)
-			c.recordKnownSafeBound(5, 5551231, 54341221)
-			c.recordKnownSafeBound(7, 666, 54321)
-			c.recordKnownSafeBound(60, 666, 54321)
-			builder.AllocateInstruction().AsJump(ssa.ValuesNil, child).Insert(builder)
-			c.finalizeKnownSafeBoundsAtTheEndOfBlock(p3.ID())
-		}
-
-		builder.SetCurrentBlock(child)
-		c.initializeCurrentBlockKnownBounds()
-		for _, tc := range []struct {
-			id    ssa.ValueID
-			valid bool
-			bound uint64
-		}{
-			{id: 0, valid: false},
-			{id: 1, valid: true, bound: 1},
-			{id: 2, valid: true, bound: 4},
-			{id: 3, valid: false},
-			{id: 4, valid: false},
-			{id: 5, valid: true, bound: 555},
-			{id: 6, valid: false},
-			{id: 7, valid: false},
-			{id: 60, valid: false},
-			{id: 592131, valid: false},
-		} {
-			t.Run(fmt.Sprintf("id=%d", tc.id), func(t *testing.T) {
-				kb := c.getKnownSafeBound(tc.id)
-				require.Equal(t, tc.valid, kb.valid())
-				if kb.valid() {
-					require.Equal(t, tc.bound, kb.bound)
-					require.Equal(t, ssa.ValueInvalid, kb.absoluteAddr)
-				}
-			})
-		}
-	})
+	builder.SetCurrentBlock(child)
+	// Bounds from parent are NOT propagated.
+	require.False(t, c.getKnownSafeBound(1).valid())
+	require.False(t, c.getKnownSafeBound(2).valid())
+	require.False(t, c.getKnownSafeBound(5).valid())
 }
